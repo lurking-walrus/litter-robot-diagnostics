@@ -583,11 +583,13 @@ tofu init \
 tofu apply
 ```
 
-`github_repository` pins the deploy role's OIDC trust policy to one repository.
-CI passes `github.repository` from context, so a rename or transfer updates it
-on the next deploy rather than silently leaving the role trusting the old path.
-**Moving this repository means the role's trust policy has to be re-applied
-before the first deploy from the new location will authenticate.**
+The deploy role itself, `lr4-github-deploy` (its OIDC trust and its policy),
+is not in this configuration. It lives in Lurking-Walrus/.github-private,
+`infra/aws-app-roles/lr4`, and is applied there through the money gate
+(.github-private#456), so this repository's CI cannot change its own
+permissions. `github_repository`, `github_default_branch` and the deploy-role
+half of `tf_state_bucket` are no longer read; a change to the role's trust or
+permissions is a PR there.
 
 ## Analyze
 

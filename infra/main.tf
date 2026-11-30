@@ -57,99 +57,25 @@ resource "aws_iam_openid_connect_provider" "github" {
   thumbprint_list = ["6938fd4d98bab03faadb97b34396831e3780aea1"]
 }
 
-# GitHub issues the `sub` claim in two shapes, and this role has to accept both.
-#
-# The original is `repo:OWNER/REPO:ref:refs/heads/BRANCH`. GitHub now also
-# issues an immutable-id form that appends the numeric owner and repository ids
-# to each name -- `repo:kornsour@12611126/litter-robot-diagnostics@1346772541:...`
-# -- so that a rename cannot silently transfer trust to whoever claims the freed
-# name. Pinning only the first shape is why every CI deploy since 2026-08-28
-# failed `AssumeRoleWithWebIdentity`: the role and the provider were both
-# correct, and the claim simply no longer matched the string.
-#
-# Only the ids are wildcarded. The owner, the repository and the branch all stay
-# exact, so this still trusts one branch of one repository -- `@*` can only
-# stand in for the digits that identify the very same owner and repo.
-locals {
-  github_owner      = split("/", var.github_repository)[0]
-  github_repo_name  = split("/", var.github_repository)[1]
-  github_deploy_ref = "ref:refs/heads/${var.github_default_branch}"
-  github_deploy_subs = [
-    "repo:${var.github_repository}:${local.github_deploy_ref}",
-    "repo:${local.github_owner}@*/${local.github_repo_name}@*:${local.github_deploy_ref}",
-  ]
+# The deploy role, lr4-github-deploy, and its inline policy are owned by
+# Lurking-Walrus/.github-private (infra/aws-app-roles/lr4, issue #456), not by
+# this configuration. A role that this repository's CI can edit is a role this
+# CI could widen: the old policy let it PutRolePolicy on `lr4-*`, itself
+# included. These blocks drop both from this state without touching AWS; the
+# role keeps working and is applied from .github-private through the money
+# gate from now on. Its permissions are listed there; change them there.
+removed {
+  from = aws_iam_role.github_deploy
+  lifecycle {
+    destroy = false
+  }
 }
 
-resource "aws_iam_role" "github_deploy" {
-  name = "${var.name_prefix}-github-deploy"
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect = "Allow"
-      Principal = {
-        Federated = aws_iam_openid_connect_provider.github.arn
-      }
-      Action = "sts:AssumeRoleWithWebIdentity"
-      Condition = {
-        StringEquals = {
-          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-        }
-        # A list is OR-ed, so either shape is accepted. `StringLike` is required
-        # for the wildcard; the audience above stays an exact `StringEquals`.
-        StringLike = {
-          "token.actions.githubusercontent.com:sub" = local.github_deploy_subs
-        }
-      }
-    }]
-  })
-}
-
-resource "aws_iam_role_policy" "github_deploy" {
-  name = "${var.name_prefix}-github-deploy"
-  role = aws_iam_role.github_deploy.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-        Resource = "arn:aws:s3:::${var.tf_state_bucket}/litter-robot-diagnostics/*"
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["s3:ListBucket"]
-        Resource = "arn:aws:s3:::${var.tf_state_bucket}"
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["dynamodb:DeleteItem", "dynamodb:DescribeTable", "dynamodb:GetItem", "dynamodb:PutItem"]
-        Resource = "arn:aws:dynamodb:${var.aws_region}:${data.aws_caller_identity.current.account_id}:table/${var.name_prefix}-watchdog-tofu-lock"
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["iam:GetOpenIDConnectProvider"]
-        Resource = aws_iam_openid_connect_provider.github.arn
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:CreateTable", "dynamodb:DeleteTable", "dynamodb:DescribeContinuousBackups", "dynamodb:DescribeTable", "dynamodb:DescribeTimeToLive", "dynamodb:ListTagsOfResource", "dynamodb:TagResource", "dynamodb:UntagResource", "dynamodb:UpdateTable",
-          "events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:PutRule", "events:PutTargets", "events:RemoveTargets",
-          "lambda:AddPermission", "lambda:CreateFunction", "lambda:DeleteFunction", "lambda:GetFunction", "lambda:GetFunctionCodeSigningConfig", "lambda:GetFunctionConfiguration", "lambda:GetFunctionRecursionConfig", "lambda:GetPolicy", "lambda:GetRuntimeManagementConfig", "lambda:ListTags", "lambda:ListVersionsByFunction", "lambda:RemovePermission", "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration",
-          "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DescribeLogGroups", "logs:DeleteMetricFilter", "logs:DescribeMetricFilters", "logs:ListTagsForResource", "logs:PutMetricFilter", "logs:PutRetentionPolicy", "logs:TagResource", "logs:UntagResource",
-          "cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource", "cloudwatch:UntagResource",
-          "sns:CreateTopic", "sns:DeleteTopic", "sns:GetSubscriptionAttributes", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:Subscribe", "sns:TagResource", "sns:UntagResource", "sns:Unsubscribe",
-          "secretsmanager:DescribeSecret"
-        ]
-        Resource = "*"
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies", "iam:PutRolePolicy", "iam:PassRole"]
-        Resource = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${var.name_prefix}-*"
-      }
-    ]
-  })
+removed {
+  from = aws_iam_role_policy.github_deploy
+  lifecycle {
+    destroy = false
+  }
 }
 
 data "archive_file" "watchdog" {
@@ -251,12 +177,6 @@ resource "aws_lambda_function" "watchdog" {
 
 resource "aws_sns_topic" "alerts" {
   name = "${var.name_prefix}-watchdog-alerts"
-
-  # The deploy role grants itself SNS, alarm and metric-filter permissions in
-  # this same configuration, so the policy update has to land before anything
-  # that needs it. Without this Terraform is free to try the topic first and
-  # fail with AccessDenied on a clean apply.
-  depends_on = [aws_iam_role_policy.github_deploy]
 }
 
 resource "aws_sns_topic_subscription" "alerts_email" {
@@ -271,7 +191,6 @@ resource "aws_sns_topic_subscription" "alerts_email" {
 # fires whether or not the watchdog is armed, so detection-only still shortens
 # the time to discovery from hours to minutes.
 resource "aws_cloudwatch_log_metric_filter" "stuck" {
-  depends_on     = [aws_iam_role_policy.github_deploy]
   name           = "${var.name_prefix}-watchdog-stuck"
   log_group_name = aws_cloudwatch_log_group.watchdog.name
   pattern        = "WATCHDOG_STUCK"
@@ -312,7 +231,6 @@ resource "aws_cloudwatch_metric_alarm" "stuck" {
 # Escalation is a one-way latch: the watchdog will not act again until the STATE
 # item is cleared by hand, so an unnoticed escalation is an unattended unit.
 resource "aws_cloudwatch_log_metric_filter" "escalated" {
-  depends_on     = [aws_iam_role_policy.github_deploy]
   name           = "${var.name_prefix}-watchdog-escalated"
   log_group_name = aws_cloudwatch_log_group.watchdog.name
   pattern        = "WATCHDOG_ESCALATED"
@@ -362,7 +280,6 @@ resource "aws_cloudwatch_metric_alarm" "errors" {
 # it until the drawer is emptied, so this stays in ALARM for the whole fill and
 # sends exactly one mail per fill.
 resource "aws_cloudwatch_log_metric_filter" "drawer_full" {
-  depends_on     = [aws_iam_role_policy.github_deploy]
   name           = "${var.name_prefix}-watchdog-drawer-full"
   log_group_name = aws_cloudwatch_log_group.watchdog.name
   pattern        = "WATCHDOG_DRAWER_FULL"
@@ -411,7 +328,6 @@ resource "aws_cloudwatch_metric_alarm" "drawer_full" {
 # latched for over four hours behind a normal blue light and a healthy
 # assessment. This is the only alarm that can see that.
 resource "aws_cloudwatch_log_metric_filter" "motor_fault" {
-  depends_on     = [aws_iam_role_policy.github_deploy]
   name           = "${var.name_prefix}-watchdog-motor-fault"
   log_group_name = aws_cloudwatch_log_group.watchdog.name
   pattern        = "WATCHDOG_MOTOR_FAULT"
@@ -483,7 +399,6 @@ resource "aws_lambda_permission" "eventbridge" {
 # is a one-way latch cleared only by hand at the unit, so a silent one is a
 # mitigation that has quietly stopped mitigating.
 resource "aws_cloudwatch_log_metric_filter" "rezero_escalated" {
-  depends_on     = [aws_iam_role_policy.github_deploy]
   name           = "${var.name_prefix}-watchdog-rezero-escalated"
   log_group_name = aws_cloudwatch_log_group.watchdog.name
   pattern        = "WATCHDOG_REZERO_ESCALATED"
@@ -521,7 +436,6 @@ resource "aws_cloudwatch_metric_alarm" "rezero_escalated" {
 # then means a drift episode is one mail, and clears two hours after the weekly
 # number comes back under the ceiling.
 resource "aws_cloudwatch_log_metric_filter" "scale_drift" {
-  depends_on     = [aws_iam_role_policy.github_deploy]
   name           = "${var.name_prefix}-watchdog-scale-drift"
   log_group_name = aws_cloudwatch_log_group.watchdog.name
   pattern        = "WATCHDOG_SCALE_DRIFT"
