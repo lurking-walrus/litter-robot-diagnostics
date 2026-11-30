@@ -20,6 +20,6 @@ jobs:
     # this repo, not just the ones it needs. The reusable workflow declares no
     # `secrets:` in its `workflow_call` and uses only `secrets.GITHUB_TOKEN`,
     # which GitHub provides to called workflows automatically.
-    uses: lurking-walrus/gh-automation/.github/workflows/dependabot-auto-merge.yml@12a3b8b71e4897550e5d00768e0d80db7644e2e4 # main 2026-11-30 (event-driven wait, gh-automation#35)
+    uses: lurking-walrus/gh-automation/.github/workflows/dependabot-auto-merge.yml@ee31bc530a9d8a8cb287a05c3fbeec20ab0cb617 # main 2026-11-30 (event-driven wait, gh-automation#35)
     secrets:
       AUTOMATION_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
