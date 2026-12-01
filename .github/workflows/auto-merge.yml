@@ -18,10 +18,9 @@ jobs:
   auto-merge:
     uses: lurking-walrus/gh-automation/.github/workflows/auto-merge.yml@ee31bc530a9d8a8cb287a05c3fbeec20ab0cb617 # main 2026-11-29 (automation App)
     with:
-      # This repo's push workflows deploy or publish. Without AUTOMERGE_TOKEN a
-      # merge would land with GITHUB_TOKEN and silently skip them, so fail and
-      # leave the PR for a hand merge instead.
+      # This repo's push workflows deploy or publish. Without the automation App
+      # token a merge would land with GITHUB_TOKEN and silently skip them, so fail
+      # and leave the PR for a hand merge instead.
       require-token: true
     secrets:
-      AUTOMERGE_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
       AUTOMATION_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
