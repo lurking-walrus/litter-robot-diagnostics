@@ -40,6 +40,10 @@ concurrency:
 
 jobs:
   deploy:
+    # OIDC subject is `...:environment:production`, the form lr4-github-deploy
+    # trusts by standard (lurking-walrus/.github-private#456). The environment
+    # is pinned to main in lurking-walrus/infra github/settings.json.
+    environment: production
     # Matches the runner selection used by the org's shared reusable workflows,
     # so there is one flip mechanism rather than two. On a public repo the
     # `private` clause is false and this always resolves to a GitHub-hosted
