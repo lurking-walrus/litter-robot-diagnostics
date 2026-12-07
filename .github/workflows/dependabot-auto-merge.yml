@@ -21,6 +21,6 @@ jobs:
     # Dependabot secret) is passed, by name; the reusable workflow mints an App
     # token from it, so the merge is made by the App and push workflows run on
     # main.
-    uses: lurking-walrus/gh-automation/.github/workflows/dependabot-auto-merge.yml@ee31bc530a9d8a8cb287a05c3fbeec20ab0cb617 # main 2026-11-30 (event-driven wait, gh-automation#35)
+    uses: lurking-walrus/gh-automation/.github/workflows/dependabot-auto-merge.yml@8b816404e41a5446d57b8d099cc41a5d417df4ec # main 2026-11-30 (event-driven wait, gh-automation#35)
     secrets:
       AUTOMATION_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
