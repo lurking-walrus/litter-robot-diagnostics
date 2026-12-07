@@ -58,12 +58,12 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 # The deploy role, lr4-github-deploy, and its inline policy are owned by
-# Lurking-Walrus/.github-private (infra/aws-app-roles/lr4, issue #456), not by
-# this configuration. A role that this repository's CI can edit is a role this
-# CI could widen: the old policy let it PutRolePolicy on `lr4-*`, itself
-# included. These blocks drop both from this state without touching AWS; the
-# role keeps working and is applied from .github-private through the money
-# gate from now on. Its permissions are listed there; change them there.
+# lurking-walrus/infra (infra/aws-app-roles/lr4), not by this configuration. A
+# role that this repository's CI can edit is a role this CI could widen: the
+# old policy let it PutRolePolicy on `lr4-*`, itself included. These blocks
+# drop both from this state without touching AWS; the role keeps working and is
+# applied from lurking-walrus/infra through the money gate. Its permissions are
+# listed there; change them there.
 removed {
   from = aws_iam_role.github_deploy
   lifecycle {
@@ -111,46 +111,33 @@ resource "aws_cloudwatch_log_group" "watchdog" {
   retention_in_days = 30
 }
 
-resource "aws_iam_role" "watchdog" {
-  name = "${var.name_prefix}-watchdog"
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "lambda.amazonaws.com" }
-      Action    = "sts:AssumeRole"
-    }]
-  })
+# The watchdog's execution role, lr4-watchdog, and its inline policy are owned
+# by lurking-walrus/infra (infra/aws-app-roles/lr4/watchdog-role.tf), for the
+# same reason as the deploy role above: this CI runs code as the role through
+# the Lambda, so letting it also write the role's policy let it give itself
+# anything. These blocks drop both from this state without touching AWS. To
+# give the watchdog a new permission, add it there first, then use it here.
+removed {
+  from = aws_iam_role.watchdog
+  lifecycle {
+    destroy = false
+  }
 }
 
-resource "aws_iam_role_policy" "watchdog" {
+removed {
+  from = aws_iam_role_policy.watchdog
+  lifecycle {
+    destroy = false
+  }
+}
+
+data "aws_iam_role" "watchdog" {
   name = "${var.name_prefix}-watchdog"
-  role = aws_iam_role.watchdog.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect   = "Allow"
-        Action   = ["dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem"]
-        Resource = aws_dynamodb_table.watchdog.arn
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["secretsmanager:GetSecretValue", "secretsmanager:UpdateSecret"]
-        Resource = var.whisker_secret_arn
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "${aws_cloudwatch_log_group.watchdog.arn}:*"
-      }
-    ]
-  })
 }
 
 resource "aws_lambda_function" "watchdog" {
   function_name    = "${var.name_prefix}-watchdog"
-  role             = aws_iam_role.watchdog.arn
+  role             = data.aws_iam_role.watchdog.arn
   filename         = data.archive_file.watchdog.output_path
   source_code_hash = data.archive_file.watchdog.output_base64sha256
   handler          = "lr4_diagnostics.lambda_handler.handler"
