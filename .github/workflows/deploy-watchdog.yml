@@ -51,6 +51,27 @@ jobs:
     # fork PR on a public repo must never reach a self-hosted runner.
     runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
     steps:
+      # First, before checkout or any AWS call: every secret the deploy cannot
+      # run without. An empty role ARN or state bucket would otherwise fail
+      # later with a less obvious error. TF_VAR_ALARM_EMAIL is optional, and
+      # the variables have defaults, so neither is checked. Values are never
+      # printed; only the names of the empty ones are.
+      - name: Fail closed on missing credentials
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          TF_VAR_WHISKER_SECRET_ARN: ${{ secrets.TF_VAR_WHISKER_SECRET_ARN }}
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in AWS_DEPLOY_ROLE_ARN TF_VAR_WHISKER_SECRET_ARN TF_STATE_BUCKET; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error title=Missing deploy credential::${name} is empty or unreadable in the production environment. Nothing was changed."
+              missing=1
+            fi
+          done
+          [ "$missing" = 0 ] || exit 1
+          echo "Every credential the deploy needs is present."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -61,6 +82,10 @@ jobs:
       # first deploy with `@v10` failed to resolve the action at all.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+        with:
+          # The wrapper echoes the command line into stdout, which would corrupt
+          # the `tofu show -json` output the delete check reads.
+          tofu_wrapper: false
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           # Contains the AWS account ID, so it is a repository secret rather
@@ -70,7 +95,8 @@ jobs:
           aws-region: ${{ vars.AWS_REGION || 'us-west-2' }}
       - name: Build Lambda package
         run: bash scripts/package-lambda.sh
-      - name: Deploy OpenTofu configuration
+      - name: Plan OpenTofu changes
+        id: plan
         working-directory: infra
         env:
           TF_VAR_whisker_secret_arn: ${{ secrets.TF_VAR_WHISKER_SECRET_ARN }}
@@ -85,7 +111,7 @@ jobs:
           # by a local `tofu apply` would be silently reverted to false by the
           # next merge that touches src/ or infra/ — safe, but a confusing way
           # to discover your watchdog stopped acting. Must be exactly `true` or
-          # `false`; anything else fails the apply rather than guessing.
+          # `false`; anything else fails the plan rather than guessing.
           TF_VAR_armed: ${{ vars.WATCHDOG_ARMED || 'false' }}
           # The proactive scale re-zero, plumbed the same way and kept a
           # separate variable on purpose: `WATCHDOG_ARMED` is already true, so
@@ -101,10 +127,50 @@ jobs:
           # trusting the old path.
           TF_VAR_github_repository: ${{ github.repository }}
           TF_VAR_github_default_branch: ${{ github.event.repository.default_branch || 'main' }}
+          TF_LOCK_TABLE: ${{ vars.TF_LOCK_TABLE || 'lr4-watchdog-tofu-lock' }}
+        # The plan is saved and only that plan is applied, after the check
+        # below has read it. Exit code 0 means nothing to change, 2 means
+        # changes, anything else is an error.
         run: |
           # A backend block cannot take variables, so the bucket and lock table
           # are supplied here instead of being committed. See infra/main.tf.
-          tofu init \
-            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
-            -backend-config="dynamodb_table=${{ vars.TF_LOCK_TABLE || 'lr4-watchdog-tofu-lock' }}"
-          tofu apply -auto-approve
+          tofu init -input=false \
+            -backend-config="bucket=${TF_VAR_tf_state_bucket}" \
+            -backend-config="dynamodb_table=${TF_LOCK_TABLE}"
+          set +e
+          tofu plan -input=false -detailed-exitcode -out=tfplan
+          code=$?
+          set -e
+          case "$code" in
+            0) echo "changes=false" >> "$GITHUB_OUTPUT" ;;
+            2) echo "changes=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$code" ;;
+          esac
+      # An unattended deploy may add and update resources, never delete or
+      # replace one: a replaced Lambda, role or alarm is a gap in a watchdog
+      # for a machine that moves, and a deleted one may take state with it.
+      # Reads the saved plan; prints only resource addresses and actions,
+      # never attribute values.
+      - name: Refuse a plan that deletes or replaces resources
+        if: steps.plan.outputs.changes == 'true'
+        working-directory: infra
+        run: |
+          tofu show -json tfplan | python3 -c '
+          import json, sys
+          plan = json.load(sys.stdin)
+          bad = [
+              (rc["address"], "/".join(rc["change"]["actions"]))
+              for rc in plan.get("resource_changes", [])
+              if "delete" in rc["change"]["actions"]
+          ]
+          for address, actions in bad:
+              print(f"::error title=Destructive plan::{address} would be {actions}")
+          if bad:
+              print("::error::The plan deletes or replaces resources, so it was not applied. Apply it by hand after review, or change the configuration so it only adds or updates.")
+              sys.exit(1)
+          print("The plan deletes and replaces nothing.")
+          '
+      - name: Apply the saved plan
+        if: steps.plan.outputs.changes == 'true'
+        working-directory: infra
+        run: tofu apply -input=false tfplan
