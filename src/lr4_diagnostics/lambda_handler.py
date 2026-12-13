@@ -107,6 +107,20 @@ _AWS_TIMEOUT = Config(
 #: Recovery is deliberately excluded; see `_run_once`.
 _ROUTINE_BUDGET_SECONDS = 45.0
 
+#: How long a warm container reuses the Whisker secret it last read.
+#:
+#: Every `GetSecretValue` is a KMS `Decrypt` billed to this account. Reading the
+#: secret on each once-a-minute schedule came to about 1,440 KMS requests a day,
+#: which used up most of the 20,000-request monthly free tier within nine days
+#: of December 2026. Reusing it for an hour cuts that to about 24 a day per warm
+#: container. A stale copy is harmless: a token another container replaced
+#: still refreshes, `_connect` falls back to the password when it does not, and
+#: a failed connect drops the cached copy so a changed password is read on the
+#: next schedule.
+_CREDENTIAL_TTL_SECONDS = 3600.0
+
+_credential_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
 
 def handler(_event: dict[str, object], _context: object) -> dict[str, int]:
     """Run one check.  Errors fail closed: a later schedule will retry."""
@@ -128,7 +142,7 @@ async def _run_once() -> dict[str, int]:
     dynamodb: Any = boto3.resource("dynamodb", config=_AWS_TIMEOUT)
     table = dynamodb.Table(table_name)
     secrets = boto3.client("secretsmanager", config=_AWS_TIMEOUT)
-    credentials = _load_credentials(secrets, secret_arn)
+    credentials = _cached_credentials(secrets, secret_arn, now=time())
     token_changed = False
 
     def save_token(token: dict[str, Any] | None) -> None:
@@ -345,8 +359,14 @@ async def _run_once() -> dict[str, int]:
         # so closing this one is ours to do; a warm container would otherwise
         # accumulate a connector per invocation.
         await websession.close()
+        if account is None:
+            # The connect never succeeded, possibly because the cached password
+            # is no longer the one in the secret. Read it fresh next time.
+            _credential_cache.pop(secret_arn, None)
         if token_changed:
             secrets.update_secret(SecretId=secret_arn, SecretString=json.dumps(credentials))
+            if account is not None:
+                _credential_cache[secret_arn] = (time(), copy.deepcopy(credentials))
         table.delete_item(
             Key={"robot_id": "CONTROL", "recorded_at": "LOCK"},
             ConditionExpression="lock_id = :lock_id",
@@ -803,6 +823,19 @@ def _note_recent_cat_activity(
             occurred = timestamp.timestamp()
             if now - quiet_period <= occurred <= now + 60:
                 watchdog.note_cat_activity(at=occurred)
+
+
+def _cached_credentials(client: Any, secret_arn: str, *, now: float) -> dict[str, Any]:
+    """Return the Whisker secret, read from Secrets Manager at most once an hour.
+
+    The caller gets its own copy, so a token it saves mid-run reaches the cache
+    only through the explicit write-back after `UpdateSecret` succeeds.
+    """
+    cached = _credential_cache.get(secret_arn)
+    if cached is None or now - cached[0] >= _CREDENTIAL_TTL_SECONDS:
+        cached = (now, _load_credentials(client, secret_arn))
+        _credential_cache[secret_arn] = cached
+    return copy.deepcopy(cached[1])
 
 
 def _load_credentials(client: Any, secret_arn: str) -> dict[str, Any]:
