@@ -102,9 +102,11 @@ class FakeSecrets:
     def __init__(self) -> None:
         self.config: Any = None
         self.updated: list[str] = []
+        self.reads = 0
 
     def get_secret_value(self, *, SecretId: str) -> dict[str, str]:  # noqa: N803
         del SecretId
+        self.reads += 1
         return {"SecretString": json.dumps({"username": "u", "password": "p"})}
 
     def update_secret(self, *, SecretId: str, SecretString: str) -> None:  # noqa: N803
@@ -198,6 +200,8 @@ def _harness(
     monkeypatch.setenv("WATCHDOG_REZERO_ARMED", "true" if rezero_armed else "false")
     monkeypatch.setattr(lambda_handler.boto3, "resource", resource)
     monkeypatch.setattr(lambda_handler.boto3, "client", client)
+    # Each test starts cold: a secret cached by an earlier test would hide reads.
+    monkeypatch.setattr(lambda_handler, "_credential_cache", {})
     monkeypatch.setattr(lambda_handler, "LitterRobot4", FakeRobot)
     monkeypatch.setattr(lambda_handler, "fetch_activity", fetch_activity)
     monkeypatch.setattr(lambda_handler, "fetch_history_download", fetch_history)
