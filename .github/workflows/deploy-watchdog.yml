@@ -26,6 +26,7 @@ on:
       - ".github/workflows/deploy-watchdog.yml"
       - "infra/**"
       - "scripts/package-lambda.sh"
+      - "scripts/deploy-watchdog.sh"
       - "src/**"
       - "pyproject.toml"
       - "uv.lock"
@@ -39,138 +40,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Runs through the org's shared aws.yml, the one workflow AWS roles in this
+  # org trust (lurking-walrus/infra#44). It refuses any ref but main and any
+  # event but push, workflow_dispatch and schedule before it asks AWS for
+  # credentials, picks the runner (always GitHub-hosted on a public repo), and
+  # fails before the deploy when a required secret below is empty. The role
+  # ARN contains the account id, so it stays a repository secret.
   deploy:
-    # OIDC subject is `...:environment:production`, the form lr4-github-deploy
-    # trusts by standard (lurking-walrus/.github-private#456). The environment
-    # is pinned to main in lurking-walrus/infra github/settings.json.
-    environment: production
-    # Matches the runner selection used by the org's shared reusable workflows,
-    # so there is one flip mechanism rather than two. On a public repo the
-    # `private` clause is false and this always resolves to a GitHub-hosted
-    # runner — which is both the free tier and the only safe answer, since a
-    # fork PR on a public repo must never reach a self-hosted runner.
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
-    steps:
-      # First, before checkout or any AWS call: every secret the deploy cannot
-      # run without. An empty role ARN or state bucket would otherwise fail
-      # later with a less obvious error. TF_VAR_ALARM_EMAIL is optional, and
-      # the variables have defaults, so neither is checked. Values are never
-      # printed; only the names of the empty ones are.
-      - name: Fail closed on missing credentials
-        env:
-          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          TF_VAR_WHISKER_SECRET_ARN: ${{ secrets.TF_VAR_WHISKER_SECRET_ARN }}
-          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
-        run: |
-          set -euo pipefail
-          missing=0
-          for name in AWS_DEPLOY_ROLE_ARN TF_VAR_WHISKER_SECRET_ARN TF_STATE_BUCKET; do
-            if [ -z "${!name:-}" ]; then
-              echo "::error title=Missing deploy credential::${name} is empty or unreadable in the production environment. Nothing was changed."
-              missing=1
-            fi
-          done
-          [ "$missing" = 0 ] || exit 1
-          echo "Every credential the deploy needs is present."
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.14"
-      # Exports the locked dependency set for the Lambda bundle. Kept current by
-      # Dependabot's github-actions group like every other action here. Exact
-      # version, not `@v10`: setup-uv publishes no floating major tag, and the
-      # first deploy with `@v10` failed to resolve the action at all.
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
-        with:
-          # The wrapper echoes the command line into stdout, which would corrupt
-          # the `tofu show -json` output the delete check reads.
-          tofu_wrapper: false
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
-        with:
-          # Contains the AWS account ID, so it is a repository secret rather
-          # than a literal. Not a credential — assuming it still requires an
-          # OIDC token whose `sub` matches the role's trust policy.
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION || 'us-west-2' }}
-      - name: Build Lambda package
-        run: bash scripts/package-lambda.sh
-      - name: Plan OpenTofu changes
-        id: plan
-        working-directory: infra
-        env:
-          TF_VAR_whisker_secret_arn: ${{ secrets.TF_VAR_WHISKER_SECRET_ARN }}
-          # Optional. Unset leaves the alert topic in place with no subscriber,
-          # so the alarms fire into nothing until it is configured.
-          TF_VAR_alarm_email: ${{ secrets.TF_VAR_ALARM_EMAIL }}
-          # Whether the watchdog may send commands to the device. A repository
-          # *variable*, not a secret, deliberately: whether a machine that moves
-          # is allowed to move should be readable at a glance, not hidden.
-          #
-          # This has to be plumbed at all because CI is the last writer. Arming
-          # by a local `tofu apply` would be silently reverted to false by the
-          # next merge that touches src/ or infra/ — safe, but a confusing way
-          # to discover your watchdog stopped acting. Must be exactly `true` or
-          # `false`; anything else fails the plan rather than guessing.
-          TF_VAR_armed: ${{ vars.WATCHDOG_ARMED || 'false' }}
-          # The proactive scale re-zero, plumbed the same way and kept a
-          # separate variable on purpose: `WATCHDOG_ARMED` is already true, so
-          # deriving this from it would arm an unverified command path on the
-          # next merge rather than when somebody decided to.
-          TF_VAR_rezero_armed: ${{ vars.WATCHDOG_REZERO_ARMED || 'false' }}
-          # The state bucket name embeds the AWS account ID. It is needed twice:
-          # once by `tofu init` to reach the backend, once by the deploy role's
-          # own IAM policy, which grants access to that bucket by ARN.
-          TF_VAR_tf_state_bucket: ${{ secrets.TF_STATE_BUCKET }}
-          # Pins the OIDC trust policy to this repository. Taken from context so
-          # that moving or renaming the repo cannot silently leave the role
-          # trusting the old path.
-          TF_VAR_github_repository: ${{ github.repository }}
-          TF_VAR_github_default_branch: ${{ github.event.repository.default_branch || 'main' }}
-          TF_LOCK_TABLE: ${{ vars.TF_LOCK_TABLE || 'lr4-watchdog-tofu-lock' }}
-        # The plan is saved and only that plan is applied, after the check
-        # below has read it. Exit code 0 means nothing to change, 2 means
-        # changes, anything else is an error.
-        run: |
-          # A backend block cannot take variables, so the bucket and lock table
-          # are supplied here instead of being committed. See infra/main.tf.
-          tofu init -input=false \
-            -backend-config="bucket=${TF_VAR_tf_state_bucket}" \
-            -backend-config="dynamodb_table=${TF_LOCK_TABLE}"
-          set +e
-          tofu plan -input=false -detailed-exitcode -out=tfplan
-          code=$?
-          set -e
-          case "$code" in
-            0) echo "changes=false" >> "$GITHUB_OUTPUT" ;;
-            2) echo "changes=true" >> "$GITHUB_OUTPUT" ;;
-            *) exit "$code" ;;
-          esac
-      # An unattended deploy may add and update resources, never delete or
-      # replace one: a replaced Lambda, role or alarm is a gap in a watchdog
-      # for a machine that moves, and a deleted one may take state with it.
-      # Reads the saved plan; prints only resource addresses and actions,
-      # never attribute values.
-      - name: Refuse a plan that deletes or replaces resources
-        if: steps.plan.outputs.changes == 'true'
-        working-directory: infra
-        run: |
-          tofu show -json tfplan | python3 -c '
-          import json, sys
-          plan = json.load(sys.stdin)
-          bad = [
-              (rc["address"], "/".join(rc["change"]["actions"]))
-              for rc in plan.get("resource_changes", [])
-              if "delete" in rc["change"]["actions"]
-          ]
-          for address, actions in bad:
-              print(f"::error title=Destructive plan::{address} would be {actions}")
-          if bad:
-              print("::error::The plan deletes or replaces resources, so it was not applied. Apply it by hand after review, or change the configuration so it only adds or updates.")
-              sys.exit(1)
-          print("The plan deletes and replaces nothing.")
-          '
-      - name: Apply the saved plan
-        if: steps.plan.outputs.changes == 'true'
-        working-directory: infra
-        run: tofu apply -input=false tfplan
+    uses: lurking-walrus/gh-automation/.github/workflows/aws.yml@v1
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+    with:
+      # The OIDC subject's environment, pinned to main in lurking-walrus/infra
+      # github/settings.json.
+      environment: production
+      region: ${{ vars.AWS_REGION || 'us-west-2' }}
+      role-arn-secret: AWS_DEPLOY_ROLE_ARN
+      python-version: "3.14"
+      uv: true
+      opentofu-version: latest
+      timeout-minutes: 30
+      secret-env: TF_VAR_WHISKER_SECRET_ARN TF_STATE_BUCKET TF_VAR_ALARM_EMAIL?
+      var-env: WATCHDOG_ARMED? WATCHDOG_REZERO_ARMED? TF_LOCK_TABLE?
+      run: bash scripts/deploy-watchdog.sh
