@@ -584,9 +584,9 @@ tofu apply
 ```
 
 The deploy role itself, `lr4-github-deploy` (its OIDC trust and its policy),
-is not in this configuration. It lives in Lurking-Walrus/.github-private,
+is not in this configuration. It lives in Lurking-Walrus/gh-automation-private,
 `infra/aws-app-roles/lr4`, and is applied there through the money gate
-(.github-private#456), so this repository's CI cannot change its own
+(gh-automation-private#456), so this repository's CI cannot change its own
 permissions. `github_repository`, `github_default_branch` and the deploy-role
 half of `tf_state_bucket` are no longer read; a change to the role's trust or
 permissions is a PR there.
