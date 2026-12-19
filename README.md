@@ -458,7 +458,7 @@ AWS sends. Seven alarms publish to one SNS topic:
 | `lr4-watchdog-escalated` | the watchdog stands down | Escalation is a one-way latch. It will not act again until the DynamoDB `STATE` item is deleted by hand. |
 | `lr4-watchdog-scale-drift` | weekly `maxWeight` is past the physical ceiling | The early warning the investigation turns on: it fires while the unit still looks healthy on every other signal. See [docs/hypothesis.md](docs/hypothesis.md). |
 | `lr4-watchdog-rezero-escalated` | proactive re-zero stands down | Same one-way latch as `escalated`, and it needs its own filter: CloudWatch patterns match whole tokens, so `WATCHDOG_ESCALATED` never matches `WATCHDOG_REZERO_ESCALATED`. |
-| `lr4-watchdog-errors` | ≥3 invocation errors over two 5-minute periods | The handler fails closed, so sustained errors mean the unit is unmonitored. The threshold rides over single expired-token blips. A run that blows its budget lands here too, tagged `WATCHDOG_TIMEOUT` in the log. |
+| `lr4-watchdog-errors` | ≥3 invocation errors over two 5-minute periods | The handler fails closed, so sustained errors mean the unit is unmonitored. The threshold rides over single expired-token blips. A run that blows its budget lands here too, tagged `WATCHDOG_TIMEOUT` in the log. Lambda's own async retries are off (`maximum_retry_attempts = 0`, 60-second max event age), so each failed schedule counts once and the next schedule is the retry. This is the one alarm that also mails on OK, since OK means the unit is watched again. |
 
 ##### Waste drawer
 
