@@ -258,7 +258,11 @@ resource "aws_cloudwatch_metric_alarm" "errors" {
   threshold           = 3
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
-  alarm_actions       = [aws_sns_topic.alerts.arn]
+  # Unlike the stuck alarm, OK here is the thing to know: runs are succeeding
+  # again, so the unit is watched again. Without it the alarm mail is the last
+  # word and an outage that already ended reads as one still going (#34).
+  alarm_actions = [aws_sns_topic.alerts.arn]
+  ok_actions    = [aws_sns_topic.alerts.arn]
 }
 
 # Whisker only announces a full drawer through an app push -- the notification
@@ -370,6 +374,18 @@ resource "aws_cloudwatch_event_target" "watchdog" {
     maximum_event_age_in_seconds = 60
     maximum_retry_attempts       = 0
   }
+}
+
+# EventBridge invokes the function asynchronously, so Lambda's own retry policy
+# applies on top of the target's: by default two retries per failed run and
+# events kept for six hours. The handler fails closed and leaves the retry to
+# the next schedule, one minute later, so a Lambda retry only replays a stale
+# check over the next ones. On 2026-12-18 a 12-minute Whisker outage was retried
+# this way and tripled the error count (#34).
+resource "aws_lambda_function_event_invoke_config" "watchdog" {
+  function_name                = aws_lambda_function.watchdog.function_name
+  maximum_retry_attempts       = 0
+  maximum_event_age_in_seconds = 60
 }
 
 resource "aws_lambda_permission" "eventbridge" {
