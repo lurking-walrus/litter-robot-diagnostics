@@ -135,6 +135,10 @@ data "aws_iam_role" "watchdog" {
   name = "${var.name_prefix}-watchdog"
 }
 
+# memory_size is 256, not 512: a check is mostly waiting on the Whisker cloud API,
+# and Lambda bills memory x duration. At once a minute and 512 MB the watchdog
+# used about 8% of the account's free Lambda compute (lurking-walrus/infra#103).
+# The schedule and every safety gate are unchanged.
 resource "aws_lambda_function" "watchdog" {
   function_name    = "${var.name_prefix}-watchdog"
   role             = data.aws_iam_role.watchdog.arn
@@ -144,7 +148,7 @@ resource "aws_lambda_function" "watchdog" {
   runtime          = "python3.14"
   architectures    = ["arm64"]
   timeout          = 600
-  memory_size      = 512
+  memory_size      = 256
 
   environment {
     variables = {
