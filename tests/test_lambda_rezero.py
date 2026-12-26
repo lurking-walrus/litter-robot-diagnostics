@@ -220,3 +220,68 @@ def test_summary_due_paces_itself_off_the_poll_interval() -> None:
     assert _summary_due(None, 1_000.0, policy) is True
     assert _summary_due(1_000.0, 1_000.0 + policy.rezero_poll_interval - 1, policy) is False
     assert _summary_due(1_000.0, 1_000.0 + policy.rezero_poll_interval, policy) is True
+
+
+def test_main_recovery_lockout_blocks_proactive_rezero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    table, robot, _ = _harness(
+        monkeypatch,
+        state=HEALTHY,
+        armed=True,
+        rezero_armed=True,
+        summary=_summary(DRIFTED),
+    )
+    state = _stuck_state(time())
+    saved = json.loads(state["watchdog"])
+    saved["consecutive_failures"] = 3
+    state["watchdog"] = json.dumps(saved)
+    table.put_item(Item=state)
+    asyncio.run(_run_once())
+    assert robot.resets == 0
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"litterLevel": 220.0},
+        {"litterLevel": None},
+        {"displayCode": "DCX_CONFIRM"},
+    ],
+)
+def test_unclear_home_state_blocks_proactive_rezero(
+    monkeypatch: pytest.MonkeyPatch, override: dict[str, Any]
+) -> None:
+    _table, robot, _ = _harness(
+        monkeypatch,
+        state=HEALTHY | override,
+        armed=True,
+        rezero_armed=True,
+        summary=_summary(DRIFTED),
+    )
+    asyncio.run(_run_once())
+    assert robot.resets == 0
+
+
+def test_new_cat_detection_stops_the_second_rezero_press(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _table, robot, _ = _harness(
+        monkeypatch,
+        state=HEALTHY,
+        armed=True,
+        rezero_armed=True,
+        summary=_summary(DRIFTED),
+    )
+
+    async def reset() -> bool:
+        robot.resets += 1
+        robot._state.update(LATCHED)
+        return True
+
+    monkeypatch.setattr(robot, "reset", reset)
+    result = asyncio.run(_run_once())
+    assert robot.resets == 1
+    assert result == {"attempts": 1, "recoveries": 0}

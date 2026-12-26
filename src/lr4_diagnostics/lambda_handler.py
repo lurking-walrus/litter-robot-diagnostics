@@ -555,8 +555,9 @@ async def _maybe_rezero(
     # invocation dies between here and the second press, a command has still
     # reached the device, and losing the record would leave the next
     # invocation with no re-zero cooldown and no failure count.
-    watchdog.note_rezero_attempt(sample.week_start, at=now)
-    save_state()
+    if policy.armed and policy.rezero_armed:
+        watchdog.note_rezero_attempt(sample.week_start, at=now)
+        save_state()
     succeeded = await _rezero_scale(robot, sample, assessment, store, policy)
     routine.reschedule(asyncio.get_running_loop().time() + _ROUTINE_BUDGET_SECONDS)
 

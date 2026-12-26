@@ -413,7 +413,7 @@ gh workflow run deploy-watchdog.yml --repo kornsour/litter-robot-diagnostics
 | `TF_VAR_WHISKER_SECRET_ARN` | repo **secret** | apply fails |
 | `TF_VAR_ALARM_EMAIL` | repo **secret** | topic deploys with no subscriber; alarms fire into nothing |
 | `WATCHDOG_ARMED` | repo **variable** | `false` |
-| `WATCHDOG_REZERO_ARMED` | repo **variable** | `false` |
+| `WATCHDOG_REZERO_ARMED` | repo **variable** | `true` on this owner-approved production workflow; `false` elsewhere |
 | `WATCHDOG_RECOVERY_GRACE_SECONDS` | repo **variable** | `900` (15 minutes; minimum 600) |
 
 `WATCHDOG_ARMED` is a variable rather than a secret on purpose: whether a
@@ -443,7 +443,14 @@ the watchdog sends was measured against this unit (see the decision table in
 `autoreset._recover`); the re-zero's idle double-press is inferred from
 Whisker's physical-button documentation and has never been confirmed through
 the API. A Reset can rotate the globe, so the unverified path gets its own
-switch and its own decision:
+switch and its own decision. The owner opted in on 2026-12-26 for the canonical
+repository's production deployment. The repo variable overrides the opt-in:
+set it to `false` and deploy to disable re-zero. Local CLI, Terraform, and
+other repositories retain their safe unarmed defaults. A main recovery lockout,
+a pending recovery verdict, lack of verified at-rest clearance, an uncertain
+Home display, or a newly reported fault prevents re-zero. Fresh state is
+checked before each of the two presses, and a successful dispatch alone is
+not proof that the weight scale was recalibrated.
 
 ```bash
 gh variable set WATCHDOG_REZERO_ARMED --body true --repo kornsour/litter-robot-diagnostics
