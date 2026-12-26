@@ -1,0 +1,32 @@
+name: Inspect watchdog alarms
+
+# Read the existing watchdog alarms using the already-scoped production
+# deploy role. No Lambda invocation, device command, infrastructure apply,
+# credential export, or new IAM permission is needed.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/inspect-watchdog-alarms.yml"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  inspect:
+    uses: lurking-walrus/gh-automation/.github/workflows/aws.yml@v1
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+    with:
+      environment: production
+      region: ${{ vars.AWS_REGION || 'us-west-2' }}
+      role-arn-secret: AWS_DEPLOY_ROLE_ARN
+      timeout-minutes: 5
+      run: |
+        aws cloudwatch describe-alarms \
+          --alarm-names lr4-watchdog-escalated lr4-watchdog-stuck lr4-watchdog-errors lr4-watchdog-motor-fault \
+          --query 'MetricAlarms[].{Name:AlarmName,State:StateValue,Updated:StateUpdatedTimestamp,Reason:StateReason}' \
+          --output json
