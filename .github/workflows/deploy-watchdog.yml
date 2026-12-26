@@ -63,5 +63,5 @@ jobs:
       opentofu-version: latest
       timeout-minutes: 30
       secret-env: TF_VAR_WHISKER_SECRET_ARN TF_STATE_BUCKET TF_VAR_ALARM_EMAIL?
-      var-env: WATCHDOG_ARMED? WATCHDOG_REZERO_ARMED? TF_LOCK_TABLE?
+      var-env: WATCHDOG_ARMED? WATCHDOG_REZERO_ARMED? WATCHDOG_RECOVERY_GRACE_SECONDS? TF_LOCK_TABLE?
       run: bash scripts/deploy-watchdog.sh

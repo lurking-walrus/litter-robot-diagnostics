@@ -152,14 +152,15 @@ resource "aws_lambda_function" "watchdog" {
 
   environment {
     variables = {
-      WATCHDOG_STATE_TABLE       = aws_dynamodb_table.watchdog.name
-      WHISKER_SECRET_ARN         = var.whisker_secret_arn
-      WATCHDOG_ARMED             = tostring(var.armed)
-      WATCHDOG_REZERO_ARMED      = tostring(var.rezero_armed)
-      DRAWER_WARN_PERCENT        = tostring(var.drawer_warn_percent)
-      DRAWER_CLEAR_PERCENT       = tostring(var.drawer_clear_percent)
-      DRAWER_CONSECUTIVE_SAMPLES = tostring(var.drawer_consecutive_samples)
-      FAULT_CONSECUTIVE_SAMPLES  = tostring(var.fault_consecutive_samples)
+      WATCHDOG_STATE_TABLE            = aws_dynamodb_table.watchdog.name
+      WHISKER_SECRET_ARN              = var.whisker_secret_arn
+      WATCHDOG_ARMED                  = tostring(var.armed)
+      WATCHDOG_REZERO_ARMED           = tostring(var.rezero_armed)
+      WATCHDOG_RECOVERY_GRACE_SECONDS = tostring(var.recovery_grace_seconds)
+      DRAWER_WARN_PERCENT             = tostring(var.drawer_warn_percent)
+      DRAWER_CLEAR_PERCENT            = tostring(var.drawer_clear_percent)
+      DRAWER_CONSECUTIVE_SAMPLES      = tostring(var.drawer_consecutive_samples)
+      FAULT_CONSECUTIVE_SAMPLES       = tostring(var.fault_consecutive_samples)
     }
   }
 

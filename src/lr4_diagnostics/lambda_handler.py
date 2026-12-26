@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import partial
 from hashlib import sha256
+from math import isfinite
 from time import time
 from typing import Any
 from uuid import uuid4
@@ -150,8 +151,7 @@ async def _run_once() -> dict[str, int]:
         credentials["token"] = token
         token_changed = True
 
-    policy = RecoveryPolicy(armed=armed, rezero_armed=rezero_armed)
-    policy.validate()
+    policy = _recovery_policy(armed=armed, rezero_armed=rezero_armed)
     drawer_policy = _drawer_policy()
     drawer_policy.validate()
     fault_policy = _fault_policy()
@@ -251,7 +251,7 @@ async def _run_once() -> dict[str, int]:
                 # the verification poll for `verify_timeout`; a drawer warning is
                 # pure and instant and should not queue behind it.
                 drawer_verdict = drawer.observe(
-                    DrawerReading.from_state(payload, at_rest=not observation.is_cycling)
+                    DrawerReading.from_state(payload, at_rest=not observation.is_incomplete_cycle)
                 )
                 if drawer_verdict.warned:
                     log_drawer_full(drawer_verdict, drawer_policy)
@@ -569,6 +569,26 @@ async def _maybe_rezero(
             watchdog.rezero_consecutive_failures,
         )
     return 1, (1 if succeeded else 0)
+
+
+def _recovery_policy(*, armed: bool, rezero_armed: bool) -> RecoveryPolicy:
+    """Use one configurable persistence threshold for the deployed watchdog.
+
+    A timing setting never replaces the quiet period, fault gates or rate
+    limits: all must still permit a recovery.
+    """
+    grace = _float_env("WATCHDOG_RECOVERY_GRACE_SECONDS", 900.0)
+    if not isfinite(grace) or grace < 600:
+        raise ValueError("WATCHDOG_RECOVERY_GRACE_SECONDS must be at least 600 seconds")
+    policy = RecoveryPolicy(
+        latch_grace=grace,
+        stall_grace=grace,
+        max_cycle_seconds=grace,
+        armed=armed,
+        rezero_armed=rezero_armed,
+    )
+    policy.validate()
+    return policy
 
 
 def _drawer_policy() -> DrawerPolicy:

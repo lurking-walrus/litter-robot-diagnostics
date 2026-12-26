@@ -28,6 +28,7 @@ export TF_VAR_armed="${WATCHDOG_ARMED:-false}"
 # Kept separate from WATCHDOG_ARMED on purpose, so an unverified command path
 # is armed when somebody decides to, not on the next merge.
 export TF_VAR_rezero_armed="${WATCHDOG_REZERO_ARMED:-false}"
+export TF_VAR_recovery_grace_seconds="${WATCHDOG_RECOVERY_GRACE_SECONDS:-900}"
 # The state bucket name embeds the AWS account id. Needed by `tofu init` and by
 # the deploy role's own policy, which grants access to that bucket by ARN.
 export TF_VAR_tf_state_bucket="$TF_STATE_BUCKET"

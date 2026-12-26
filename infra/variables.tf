@@ -110,3 +110,14 @@ variable "github_default_branch" {
   default     = "main"
   description = "Branch whose workflow runs may assume the deploy role."
 }
+
+variable "recovery_grace_seconds" {
+  type        = number
+  default     = 900
+  description = "Seconds a cycle or idle latch must persist before unattended recovery; safety gates still apply."
+
+  validation {
+    condition     = var.recovery_grace_seconds >= 600
+    error_message = "Recovery grace must be at least 600 seconds."
+  }
+}

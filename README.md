@@ -137,6 +137,13 @@ It detects:
 | Cycle stall | a cycle frozen on one `robotCycleStatus`/`robotCycleState` | 5m |
 | Cycle overrun | any cycle running too long overall | 10m |
 | Idle latch | `DC_CAT_DETECT_30M` / `ROBOT_CAT_DETECT_DELAY` | 15m from the first `ROBOT_CAT_DETECT_DELAY` |
+| Stranded globe | `ROBOT_CLEAN` + `DC_MODE_CYCLE` + idle cycle phase (not Home) | 5m local / 15m deployed |
+
+The scheduled AWS watchdog defaults to **15 minutes for all these states**,
+including a persistent interrupted or paused cycle. This is independent of the
+local CLI defaults in the table. The watchdog still requires the quiet period,
+closed bonnet, no reported hardware fault, rate limits and escalation gates.
+An alert alone is not permission to override a sensor or reset the safety lockout.
 
 The idle-latch timer starts at the first `ROBOT_CAT_DETECT_DELAY` reading, which
 is also what the unit reports during its ordinary post-visit wait. It does not
@@ -149,6 +156,7 @@ held_for=…` log line) with how long it held. That distribution is what to tune
 `--latch-grace` against: if nothing that outlasts the grace ever clears on its
 own, acting earlier costs no extra wear.
 
+The deployed 15-minute setting applies to both the stall and overrun thresholds.
 The overrun ceiling exists because this unit's cycles retry rather than freeze:
 `robotCycleState` keeps flipping between `PROCESS`, `CAT_DETECT`, and `WAIT_ON`,
 which resets the stall timer forever. A cycle that never finishes is stuck even
@@ -157,8 +165,8 @@ while its internals churn — the median cycle here is 3.4m even when aborting.
 ### The two modes are not equally urgent, and get different recoveries
 
 A **cycle stall** has parked the globe away from home, so the box is unusable
-and the cats go elsewhere in the house. It is the urgent mode, and its patience
-is deliberately the shortest of the three: 5m on one unchanged state, against a
+and the cats go elsewhere in the house. It is the urgent mode; the local CLI
+patience is deliberately the shortest of the three: 5m on one unchanged state, against a
 longest-normal-phase of 57s on this unit's own diagnostics timers. Recovery
 presses Reset, then *watches where the globe actually goes* and only presses
 Cycle if Reset did not bring it home by itself — see below.
@@ -169,7 +177,7 @@ on, since a cat could genuinely be inside a globe at home. It gets the longer
 grace, the ToF clearance check, and — once the phantom detection is cleared —
 the Cycle press, because the cleaning it owed is exactly what was missing.
 
-In practice `--quiet-period`, not `--stall-grace`, usually sets how fast a stall
+For the local CLI, `--quiet-period`, not `--stall-grace`, usually sets how fast a stall
 is answered: the abort that caused it emits a `robotCycleStateCatDetect` row, so
 the ten-minute silence requirement effectively starts at the last abort. Response
 lands around 10m after the stall begins rather than 5m. Lowering `--stall-grace`
@@ -406,6 +414,7 @@ gh workflow run deploy-watchdog.yml --repo kornsour/litter-robot-diagnostics
 | `TF_VAR_ALARM_EMAIL` | repo **secret** | topic deploys with no subscriber; alarms fire into nothing |
 | `WATCHDOG_ARMED` | repo **variable** | `false` |
 | `WATCHDOG_REZERO_ARMED` | repo **variable** | `false` |
+| `WATCHDOG_RECOVERY_GRACE_SECONDS` | repo **variable** | `900` (15 minutes; minimum 600) |
 
 `WATCHDOG_ARMED` is a variable rather than a secret on purpose: whether a
 machine that physically moves is permitted to move should be readable at a

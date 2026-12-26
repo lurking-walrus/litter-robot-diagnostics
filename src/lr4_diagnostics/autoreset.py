@@ -349,9 +349,33 @@ class Observation:
         return self.cycle_state in PAUSED_CYCLE_STATES or self.display_code in PAUSED_DISPLAY_CODES
 
     @property
+    def is_stranded(self) -> bool:
+        """Known non-moving, non-home state observed after an interrupted cycle.
+
+        An idle cycle phase alone is not proof of Home: ROBOT_CLEAN with a
+        cycle display and CYCLE_IDLE was measured after a Reset. The existing
+        recovery loop already knows how to start a clean cycle in this state.
+        Do not infer a stranded globe from unknown or missing telemetry.
+        """
+        return (
+            self.robot_status == "ROBOT_CLEAN"
+            and self.display_code == "DC_MODE_CYCLE"
+            and self.cycle_status in IDLE_CYCLE_STATUSES
+        )
+
+    @property
+    def is_incomplete_cycle(self) -> bool:
+        """A cycle can be interrupted even when its phase reports idle."""
+        return self.is_cycling or self.is_paused or self.is_stranded
+
+    @property
     def is_healthy(self) -> bool:
         """Whether the unit is parked at home with no fault showing."""
-        return not self.is_latched and not self.is_cycling and self.robot_status == "ROBOT_IDLE"
+        return (
+            not self.is_latched
+            and not self.is_incomplete_cycle
+            and self.robot_status == "ROBOT_IDLE"
+        )
 
     def progress_key(self) -> tuple[str | None, str | None]:
         """Identify where in a cycle the unit is, for stall detection."""
@@ -637,7 +661,7 @@ class Watchdog:
 
     def _track_progress(self, observation: Observation) -> None:
         key = observation.progress_key()
-        if not observation.is_cycling:
+        if not observation.is_incomplete_cycle:
             self._cycling_since = None
             self._progress_key = None
             self._progress_since = None
@@ -649,11 +673,11 @@ class Watchdog:
             self._progress_since = observation.at
 
     def _stuck_reason(self, observation: Observation) -> tuple[str | None, float]:
-        if observation.is_cycling and self._cycling_since is not None:
+        if observation.is_incomplete_cycle and self._cycling_since is not None:
             running = observation.at - self._cycling_since
             if running >= self.policy.max_cycle_seconds:
                 return CYCLE_OVERRUN, running
-        if observation.is_cycling and self._progress_since is not None:
+        if observation.is_incomplete_cycle and self._progress_since is not None:
             held = observation.at - self._progress_since
             if held >= self.policy.stall_grace:
                 return CYCLE_STALL, held
@@ -1069,7 +1093,10 @@ async def _recover(
             "cycling": current.is_cycling,
             "home": current.is_healthy,
         }
-        succeeded, final = await _wait_for_recovery(robot, policy, dispatched)
+        if not current.bonnet_secure or current.faults:
+            succeeded, final = False, current
+        else:
+            succeeded, final = await _wait_for_recovery(robot, policy, dispatched)
         steps["commands"] = list(dispatched)
         if final is not None and final.faults:
             # Reported separately from `succeeded` so the record says *why*:
@@ -1413,6 +1440,8 @@ def next_recovery_command(
     a cycle that the second had just resumed, which is how a recovery loop turns
     into a machine that keeps its own globe parked.
     """
+    if not observation.bonnet_secure or observation.faults:
+        return None
     if observation.is_paused:
         # Reset resumes a pause and runs the cycle out to home. `cleanCycle` is
         # inert here -- dispatched and ignored for five minutes in the probe.
@@ -1425,7 +1454,7 @@ def next_recovery_command(
         # A stalled cycle reads as "cycling" while going nowhere. The first
         # Reset breaks it into a pause, which the branch above then resumes.
         # A genuinely progressing cycle wants no interference at all.
-        if reason in (CYCLE_STALL, CYCLE_OVERRUN) and RESET not in sent:
+        if reason in (CYCLE_STALL, CYCLE_OVERRUN) and not sent:
             return RESET
         return None
 
@@ -1436,9 +1465,11 @@ def next_recovery_command(
             return CLEAN_CYCLE
         return None
 
-    # Away from home, not cycling, not paused, not latched. A Cycle press is the
-    # only remaining lever that moves the globe.
-    return CLEAN_CYCLE if CLEAN_CYCLE not in sent else None
+    # Only the known stranded state warrants a Cycle press. An unknown,
+    # incomplete or genuinely cat-occupied state is not evidence of clearance.
+    if observation.is_stranded and CLEAN_CYCLE not in sent:
+        return CLEAN_CYCLE
+    return None
 
 
 def _state_key(observation: Observation) -> tuple[object, ...]:
@@ -1493,7 +1524,7 @@ async def _observe_after_command(
     `command_landed` for why any state change is not the same thing.
     """
     deadline = monotonic() + policy.settle
-    observation = before
+    observation: Observation | None = None
     while True:
         await asyncio.sleep(min(5.0, max(0.0, deadline - monotonic())))
         try:
@@ -1502,13 +1533,19 @@ async def _observe_after_command(
             _LOGGER.debug("Settle refresh failed (%s).", type(exc).__name__)
         else:
             observation = Observation.from_state(monotonic(), robot.to_dict())
-            if command_landed(command, before, observation):
+            if (
+                not observation.bonnet_secure
+                or observation.faults
+                or command_landed(command, before, observation)
+            ):
                 break
         # Always look at least once: dispatching a command and never checking
         # what it did is how the loop ends up deciding its next press from a
         # state that predates the press it just made.
         if monotonic() >= deadline:
             break
+    if observation is None:
+        raise RuntimeError("Cannot verify device state after recovery command")
     return observation
 
 
@@ -1536,6 +1573,10 @@ async def _wait_for_recovery(
             _LOGGER.debug("Verification refresh failed (%s).", type(exc).__name__)
         else:
             last = Observation.from_state(monotonic(), robot.to_dict())
+            if not last.bonnet_secure:
+                return False, last
+            if last.faults and not last.is_healthy:
+                return False, last
             if last.is_healthy:
                 if not last.faults:
                     return True, last
@@ -1548,6 +1589,8 @@ async def _wait_for_recovery(
                     return False, last
             elif (
                 last.is_paused
+                and last.bonnet_secure
+                and not last.faults
                 and dispatched.count(RESET) < 2
                 and len(dispatched) < policy.max_recovery_steps
             ):
