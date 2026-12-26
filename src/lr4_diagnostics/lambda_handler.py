@@ -304,12 +304,18 @@ async def _run_once() -> dict[str, int]:
                                 recoveries += 1
                             else:
                                 watchdog.note_recovery_failed()
-                        if watchdog.escalated:
-                            _LOGGER.error(
-                                "WATCHDOG_ESCALATED failures=%d; standing down until "
-                                "a human intervenes at the unit.",
-                                watchdog.consecutive_failures,
-                            )
+                # A recovery may fail immediately OR be judged a failure by
+                # assess() on a later invocation when the latch returns. In
+                # the latter case should_act is already false, so logging only
+                # inside dispatch misses the transition entirely. Emit the
+                # durable lockout on each check, even when the unit looks idle,
+                # so the alarm remains active while automatic recovery is off.
+                if watchdog.escalated:
+                    _LOGGER.error(
+                        "WATCHDOG_ESCALATED failures=%d; standing down until "
+                        "a human intervenes at the unit.",
+                        watchdog.consecutive_failures,
+                    )
                 # Skipped in an invocation that already drove the globe. Every
                 # drift gate would refuse anyway -- `_blocked_by_drift` wants an
                 # idle, healthy unit -- and the hourly cadence means nothing is
