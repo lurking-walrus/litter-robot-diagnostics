@@ -48,7 +48,7 @@ from .autoreset import (
     log_stuck,
 )
 from .drawer import DrawerMonitor, DrawerPolicy, DrawerReading, log_drawer_full
-from .faults import FaultMonitor, FaultPolicy, FaultReading, log_motor_fault
+from .faults import CLEAR_VALUES, FaultMonitor, FaultPolicy, FaultReading, log_motor_fault
 from .queries import (
     GraphQLQueryError,
     fetch_activity,
@@ -152,6 +152,7 @@ async def _run_once() -> dict[str, int]:
         token_changed = True
 
     policy = _recovery_policy(armed=armed, rezero_armed=rezero_armed)
+    rearm_until = _float_env("WATCHDOG_REARM_UNTIL", 0)
     drawer_policy = _drawer_policy()
     drawer_policy.validate()
     fault_policy = _fault_policy()
@@ -266,6 +267,29 @@ async def _run_once() -> dict[str, int]:
 
                 assessment = watchdog.assess(observation)
                 store = _DynamoInterventionStore(table, robot_id)
+                # Only a specific, unexpired operator request and fresh,
+                # corroborating Home readings may clear the main lockout.
+                # Refuse an account with multiple robots rather than guess
+                # which physical unit the operator inspected.
+                was_escalated = watchdog.escalated
+                if (
+                    len(robots) == 1
+                    and all(
+                        payload.get(field) in CLEAR_VALUES
+                        for field in ("globeMotorFaultStatus", "pinchStatus", "USBFaultStatus")
+                    )
+                    and watchdog.rearm_after_supervised_cycle(observation, rearm_until)
+                ):
+                    _save_state(table, robot_id, watchdog, drawer, faults, summary_checked_at)
+                    _record(store, robot, "operator_rearm", observation, assessment, policy)
+                    if was_escalated:
+                        _LOGGER.info(
+                            "WATCHDOG_REARMED operator request consumed; safety gates retained."
+                        )
+                    else:
+                        _LOGGER.info("WATCHDOG_REARM_NOOP operator request consumed; not locked.")
+                    # Do not move the globe or re-zero during the re-arm invocation.
+                    continue
                 if assessment.latch_cleared_after is not None:
                     log_latch_cleared(assessment)
                     _record(store, robot, "latch_cleared", observation, assessment, policy)

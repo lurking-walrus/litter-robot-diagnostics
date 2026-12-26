@@ -121,3 +121,13 @@ variable "recovery_grace_seconds" {
     error_message = "Recovery grace must be at least 600 seconds."
   }
 }
+
+variable "rearm_until" {
+  type        = number
+  default     = 0
+  description = "Unix expiry timestamp of an explicit one-time operator re-arm request; 0 disables."
+  validation {
+    condition     = var.rearm_until >= 0
+    error_message = "Re-arm request expiry cannot be negative."
+  }
+}

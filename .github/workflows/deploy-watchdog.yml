@@ -63,12 +63,17 @@ jobs:
       opentofu-version: latest
       timeout-minutes: 30
       secret-env: TF_VAR_WHISKER_SECRET_ARN TF_STATE_BUCKET TF_VAR_ALARM_EMAIL?
-      var-env: WATCHDOG_ARMED? WATCHDOG_REZERO_ARMED? WATCHDOG_RECOVERY_GRACE_SECONDS? TF_LOCK_TABLE?
+      var-env: WATCHDOG_ARMED? WATCHDOG_REZERO_ARMED? WATCHDOG_RECOVERY_GRACE_SECONDS? WATCHDOG_REARM_UNTIL? TF_LOCK_TABLE?
       # Explicit owner opt-in on this repository's production deployment.
       # Keep library, CLI, Terraform and forks unarmed by default. A repo
       # variable set to false always overrides this opt-in.
       run: |
         if [[ "${GITHUB_REPOSITORY,,}" == "lurking-walrus/litter-robot-diagnostics" && -z "${WATCHDOG_REZERO_ARMED:-}" ]]; then
           export WATCHDOG_REZERO_ARMED=true
+        fi
+        # One-time owner-confirmed successful supervised cycle on 2026-12-26.
+        # Expired requests are inert and consumed requests cannot be replayed.
+        if [[ "${GITHUB_REPOSITORY,,}" == "lurking-walrus/litter-robot-diagnostics" && -z "${WATCHDOG_REARM_UNTIL:-}" ]]; then
+          export WATCHDOG_REARM_UNTIL="$(date -u -d '2026-12-26T09:00:00Z' +%s)"
         fi
         bash scripts/deploy-watchdog.sh

@@ -274,7 +274,8 @@ detection and a command, and any one of them holds it off:
    satisfies, since that is not a second gate at all.
 7. **Escalation.** After `--max-consecutive-failures` failed recoveries the
    watchdog stands down entirely and waits for a human — and stays down until
-   the DynamoDB `STATE` item is cleared by hand, so wire up the alarm below.
+   an explicit, supervised operator re-arm request is consumed with fresh clear
+   Home readings, or the operator clears the lockout by hand. Wire up the alarm below.
 
 A recovery is **not** judged by whether the unit reached home during the
 attempt. It always will: a Reset drives the globe home and a cycle finishes in
@@ -415,6 +416,7 @@ gh workflow run deploy-watchdog.yml --repo kornsour/litter-robot-diagnostics
 | `WATCHDOG_ARMED` | repo **variable** | `false` |
 | `WATCHDOG_REZERO_ARMED` | repo **variable** | `true` on this owner-approved production workflow; `false` elsewhere |
 | `WATCHDOG_RECOVERY_GRACE_SECONDS` | repo **variable** | `900` (15 minutes; minimum 600) |
+| `WATCHDOG_REARM_UNTIL` | repo **variable** | `0` (no request, except the explicit expired-when-due 2026-12-26 production request) |
 
 `WATCHDOG_ARMED` is a variable rather than a secret on purpose: whether a
 machine that physically moves is permitted to move should be readable at a
@@ -460,6 +462,18 @@ gh workflow run deploy-watchdog.yml --repo kornsour/litter-robot-diagnostics
 Worth reading `WATCHDOG_SCALE_DRIFT` lines from a detection-only run first: the
 marker is emitted whether or not the re-zero is armed, so you can see which
 weeks it would have acted on before letting it act.
+
+#### Operator re-arm after a supervised cycle
+
+After physically inspecting an empty unit and confirming a completed normal
+cycle, the operator may set `WATCHDOG_REARM_UNTIL` to a Unix timestamp within
+the next hour and deploy. The handler requires one robot, current clear Home
+status, closed bonnet, adequate at-rest distance, clear reported hardware
+faults and the regular cat-activity quiet period. It clears only the main
+failure counter, records the consumed request, then skips movement for that
+invocation. Expired or replayed requests are inert; no periodic re-arming
+occurs. If the unit becomes stuck again the normal three-failure gate still
+applies. Remove the variable when finished or set it to 0.
 
 #### Alerting
 
