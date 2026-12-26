@@ -776,6 +776,17 @@ class Watchdog:
         if self._last_observation.faults:
             return f"hardware fault latched ({self._last_observation.fault_summary})"
 
+        # A separate opt-in is not a route around the main recovery lockout.
+        if self.escalated:
+            return "main recovery escalated; needs a human"
+        if self._awaiting_verdict:
+            return "previous recovery not yet verified"
+        if self._last_observation.display_code != "DC_MODE_IDLE":
+            return "unit has not confirmed a clear idle display"
+        level = self._last_observation.litter_level_mm
+        if level is None or level < self.policy.tof_clear_floor:
+            return "at-rest clearance not verified"
+
         if self.rezero_escalated:
             failures = self._rezero_consecutive_failures
             return f"rezero escalated after {failures} consecutive failures"
@@ -1015,7 +1026,8 @@ async def _watch_loop(
                     continue
 
                 attempts += 1
-                watchdog.note_rezero_attempt(sample.week_start, at=monotonic())
+                if policy.armed and policy.rezero_armed:
+                    watchdog.note_rezero_attempt(sample.week_start, at=monotonic())
                 rezero_succeeded = await _rezero_scale(
                     robot, sample, drift_assessment, store, policy
                 )
@@ -1144,11 +1156,26 @@ async def _rezero_scale(
 
     dispatched: list[str] = []
     try:
-        await robot.reset()
-        dispatched.append(RESET)
-        await asyncio.sleep(policy.settle)
-        await robot.reset()
-        dispatched.append(RESET)
+        for index in range(2):
+            if index:
+                await asyncio.sleep(policy.settle)
+            # Never assume the second press is safe just because the first
+            # was. The scale is suspect and a new visit or state change may
+            # occur in the wait between presses. Refresh or stop.
+            await robot.refresh()
+            current = Observation.from_state(monotonic(), robot.to_dict())
+            if (
+                not current.bonnet_secure
+                or current.faults
+                or not current.is_healthy
+                or current.display_code != "DC_MODE_IDLE"
+                or current.litter_level_mm is None
+                or current.litter_level_mm < policy.tof_clear_floor
+            ):
+                raise RuntimeError("Clear at-rest state not verified for re-zero")
+            if await robot.reset() is False:
+                raise RuntimeError("Re-zero command was rejected")
+            dispatched.append(RESET)
         succeeded = True
     except Exception as exc:  # noqa: BLE001 - a failed re-zero is data, not a crash
         _LOGGER.error("Scale re-zero failed: %s", type(exc).__name__)
