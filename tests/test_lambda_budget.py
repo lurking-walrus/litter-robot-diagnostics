@@ -382,3 +382,76 @@ def test_a_lease_held_by_another_invocation_is_left_alone(
     assert result == {"attempts": 0, "recoveries": 0}
     assert robot.refreshes == 0, "two invocations must not read the unit at once"
     assert table.items[("CONTROL", "LOCK")] is incumbent, "nor release each other's lease"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        LATCHED,
+        {
+            "robotStatus": "ROBOT_CLEAN",
+            "displayCode": "DC_CAT_DETECT",
+            "robotCycleStatus": "CYCLE_DUMP",
+            "robotCycleState": "CYCLE_STATE_CAT_DETECT",
+            "isBonnetRemoved": False,
+            "litterLevel": 453.0,
+        },
+        {
+            "robotStatus": "ROBOT_CLEAN",
+            "displayCode": "DC_MODE_CYCLE",
+            "robotCycleStatus": "CYCLE_IDLE",
+            "isBonnetRemoved": False,
+        },
+    ],
+)
+def test_deployed_grace_is_fifteen_minutes(
+    monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]
+) -> None:
+    monkeypatch.delenv("WATCHDOG_RECOVERY_GRACE_SECONDS", raising=False)
+    policy = lambda_handler._recovery_policy(armed=True, rezero_armed=False)
+    assert policy.latch_grace == policy.stall_grace == policy.max_cycle_seconds == 900
+    wt = lambda_handler.Watchdog(policy)
+    wt.assess(lambda_handler.Observation.from_state(0, payload))
+    assert not wt.assess(lambda_handler.Observation.from_state(899, payload)).stuck
+    assessment = wt.assess(lambda_handler.Observation.from_state(900, payload))
+    assert assessment.stuck and assessment.should_act
+
+
+def test_deployed_interruption_honours_cat_activity_and_hardware_fault(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lr4_diagnostics.autoreset import Observation, Watchdog
+
+    monkeypatch.delenv("WATCHDOG_RECOVERY_GRACE_SECONDS", raising=False)
+    policy = lambda_handler._recovery_policy(armed=True, rezero_armed=False)
+    interrupted = {
+        "robotStatus": "ROBOT_CLEAN",
+        "displayCode": "DC_CAT_DETECT",
+        "robotCycleStatus": "CYCLE_DUMP",
+        "robotCycleState": "CYCLE_STATE_CAT_DETECT",
+        "isBonnetRemoved": False,
+    }
+    wt = Watchdog(policy)
+    wt.assess(Observation.from_state(0, interrupted))
+    wt.note_cat_activity(at=890)
+    verdict = wt.assess(Observation.from_state(900, interrupted))
+    assert verdict.stuck and not verdict.should_act
+    assert "cat activity" in (verdict.blocked_by or "")
+    verdict = wt.assess(Observation.from_state(1500, interrupted | {"pinchStatus": "BLOCKED"}))
+    assert verdict.stuck and not verdict.should_act
+    assert "hardware fault" in (verdict.blocked_by or "")
+
+
+def test_deployed_recovery_grace_can_be_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WATCHDOG_RECOVERY_GRACE_SECONDS", "1200")
+    policy = lambda_handler._recovery_policy(armed=True, rezero_armed=False)
+    assert policy.latch_grace == policy.stall_grace == policy.max_cycle_seconds == 1200
+    assert policy.quiet_period == RecoveryPolicy.quiet_period
+    assert policy.cooldown == RecoveryPolicy.cooldown
+
+
+@pytest.mark.parametrize("value", ["0", "nan", "inf", "-inf", "foo"])
+def test_invalid_deployed_grace_fails_closed(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("WATCHDOG_RECOVERY_GRACE_SECONDS", value)
+    with pytest.raises((ValueError, RuntimeError), match="WATCHDOG_RECOVERY_GRACE_SECONDS"):
+        lambda_handler._recovery_policy(armed=True, rezero_armed=False)

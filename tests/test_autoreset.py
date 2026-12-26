@@ -828,3 +828,55 @@ def test_drift_rezero_is_blocked_by_a_latched_fault() -> None:
     verdict = watchdog.assess_drift(WeightSample(at=0.0, week_start="2026-11-02", max_weight=25.0))
     assert not verdict.should_act
     assert verdict.blocked_by is not None and "hardware fault" in verdict.blocked_by
+
+
+def test_stranded_idle_phase_is_not_home_and_triggers_recovery() -> None:
+    watchdog = Watchdog(POLICY)
+    start = observe(0.0, STALLED_AFTER_RESET)
+    assert start.is_stranded
+    assert start.is_incomplete_cycle
+    assert not start.is_healthy
+    watchdog.assess(start)
+    assert not watchdog.assess(observe(299.0, STALLED_AFTER_RESET)).stuck
+    assert watchdog.assess(observe(301.0, STALLED_AFTER_RESET)).should_act
+    commands, steps = run_sequenced(CYCLE_STALL, STALLED_AFTER_RESET, [DUMPING, HEALTHY])
+    assert commands == ["clean_cycle"]
+    assert steps["succeeded"] is True
+
+
+def test_unknown_idle_phase_is_not_a_reason_to_move_the_globe() -> None:
+    unknown = STALLED_AFTER_RESET | {"displayCode": "UNKNOWN"}
+    watchdog = Watchdog(POLICY)
+    assert not latched_for(watchdog, unknown, 1_000.0).stuck
+    commands, _steps = run_sequenced(CYCLE_STALL, DUMPING, [unknown, HEALTHY])
+    assert commands == ["reset"]
+
+
+@pytest.mark.parametrize(
+    "unsafe", [MOTOR_TIMEOUT, {"isBonnetRemoved": True}, {"isBonnetRemoved": None}]
+)
+def test_a_new_safety_stop_blocks_followup_reset(unsafe: dict[str, Any]) -> None:
+    commands, steps = run_sequenced(CYCLE_STALL, DUMPING, [PAUSED_MID_DUMP | unsafe])
+    assert commands == ["reset"]
+    assert steps["succeeded"] is False
+
+
+def test_cannot_send_a_second_press_on_stale_telemetry() -> None:
+    class OfflineRobot(FakeCommandRobot):
+        async def refresh(self) -> None:
+            raise RuntimeError("offline")
+
+    robot = OfflineRobot(PAUSED_MID_DUMP)
+    store = FakeStore()
+    policy = RecoveryPolicy(armed=True, settle=0.0, verify_timeout=0.0)
+    asyncio.run(
+        _recover(
+            robot,  # type: ignore[arg-type]
+            observe(0.0, PAUSED_MID_DUMP),
+            Assessment(stuck=True, reason=CYCLE_STALL, should_act=True),
+            store,
+            policy,
+        )
+    )
+    assert robot.commands == ["reset"]
+    assert store.records[-1]["payload"]["steps"]["succeeded"] is False
