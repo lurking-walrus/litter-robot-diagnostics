@@ -455,3 +455,39 @@ def test_invalid_deployed_grace_fails_closed(monkeypatch: pytest.MonkeyPatch, va
     monkeypatch.setenv("WATCHDOG_RECOVERY_GRACE_SECONDS", value)
     with pytest.raises((ValueError, RuntimeError), match="WATCHDOG_RECOVERY_GRACE_SECONDS"):
         lambda_handler._recovery_policy(armed=True, rezero_armed=False)
+
+
+@pytest.mark.parametrize("payload", [HEALTHY, LATCHED])
+def test_persisted_escalation_is_reported_even_when_not_dispatching(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, payload: dict[str, Any]
+) -> None:
+    from time import time
+
+    table, robot, _ = _harness(monkeypatch, state=payload, armed=True)
+    state = _stuck_state(time())
+    saved = json.loads(state["watchdog"])
+    saved["consecutive_failures"] = 3
+    state["watchdog"] = json.dumps(saved)
+    table.put_item(Item=state)
+    result = asyncio.run(_run_once())
+    assert result["attempts"] == 0
+    assert robot.resets == 0
+    assert "WATCHDOG_ESCALATED failures=3" in caplog.text
+
+
+def test_a_deferred_failure_that_escalates_still_reports_the_alarm(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from time import time
+
+    table, robot, _ = _harness(monkeypatch, state=LATCHED, armed=True)
+    now = time()
+    state = _stuck_state(now)
+    saved = json.loads(state["watchdog"])
+    saved.update(consecutive_failures=2, awaiting_verdict=True, last_attempt=now - 1200)
+    state["watchdog"] = json.dumps(saved)
+    table.put_item(Item=state)
+    result = asyncio.run(_run_once())
+    assert result["attempts"] == 0
+    assert robot.resets == 0
+    assert "WATCHDOG_ESCALATED failures=3" in caplog.text
