@@ -157,6 +157,7 @@ resource "aws_lambda_function" "watchdog" {
       WATCHDOG_ARMED                  = tostring(var.armed)
       WATCHDOG_REZERO_ARMED           = tostring(var.rezero_armed)
       WATCHDOG_RECOVERY_GRACE_SECONDS = tostring(var.recovery_grace_seconds)
+      WATCHDOG_REARM_UNTIL            = tostring(var.rearm_until)
       DRAWER_WARN_PERCENT             = tostring(var.drawer_warn_percent)
       DRAWER_CLEAR_PERCENT            = tostring(var.drawer_clear_percent)
       DRAWER_CONSECUTIVE_SAMPLES      = tostring(var.drawer_consecutive_samples)
@@ -247,6 +248,7 @@ resource "aws_cloudwatch_metric_alarm" "escalated" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
 }
 
 # The handler fails closed, so a sustained error means the unit is unmonitored

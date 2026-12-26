@@ -491,3 +491,121 @@ def test_a_deferred_failure_that_escalates_still_reports_the_alarm(
     assert result["attempts"] == 0
     assert robot.resets == 0
     assert "WATCHDOG_ESCALATED failures=3" in caplog.text
+
+
+def test_owner_rearm_clears_only_current_lockout_and_is_not_replayed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from time import time
+
+    clear = HEALTHY | {
+        "globeMotorFaultStatus": "FAULT_CLEAR",
+        "pinchStatus": "CLEAR",
+        "USBFaultStatus": "CLEAR",
+    }
+    table, robot, _ = _harness(monkeypatch, state=clear, armed=True, rezero_armed=True)
+    now = time()
+    deadline = now + 600
+    monkeypatch.setenv("WATCHDOG_REARM_UNTIL", str(deadline))
+    state = _stuck_state(now)
+    old = json.loads(state["watchdog"])
+    old.update(consecutive_failures=3, last_attempt=now - 120, attempts=[now - 120])
+    state["watchdog"] = json.dumps(old)
+    table.put_item(Item=state)
+
+    assert asyncio.run(_run_once()) == {"attempts": 0, "recoveries": 0}
+    assert robot.resets == 0
+    saved = json.loads(table.items[(state["robot_id"], "STATE")]["watchdog"])
+    assert saved["consecutive_failures"] == 0
+    assert saved["attempts"] == old["attempts"]
+    assert saved["last_attempt"] == old["last_attempt"]
+    assert saved["last_rearm_until"] == deadline
+    assert "WATCHDOG_REARMED" in caplog.text
+
+    # Even a new lockout during the request's original validity cannot be
+    # silently cleared a second time by that request.
+    saved["consecutive_failures"] = 3
+    state = table.items[(state["robot_id"], "STATE")]
+    state["watchdog"] = json.dumps(saved)
+    asyncio.run(_run_once())
+    assert (
+        json.loads(table.items[(state["robot_id"], "STATE")]["watchdog"])["consecutive_failures"]
+        == 3
+    )
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"robotStatus": "ROBOT_CAT_DETECT"},
+        {"displayCode": "DC_CAT_DETECT_30M"},
+        {"isBonnetRemoved": True},
+        {"litterLevel": 150.0},
+        {"litterLevel": None},
+        {"globeMotorFaultStatus": "FAULT_TIMEOUT"},
+        {"pinchStatus": None},
+        {"robotCycleStatus": None},
+    ],
+)
+def test_owner_rearm_refuses_unsafe_or_incomplete_state(
+    monkeypatch: pytest.MonkeyPatch, override: dict[str, Any]
+) -> None:
+    from time import time
+
+    clear = HEALTHY | {
+        "globeMotorFaultStatus": "FAULT_CLEAR",
+        "pinchStatus": "CLEAR",
+        "USBFaultStatus": "CLEAR",
+    }
+    table, robot, _ = _harness(monkeypatch, state=clear | override, armed=True)
+    now = time()
+    monkeypatch.setenv("WATCHDOG_REARM_UNTIL", str(now + 600))
+    state = _stuck_state(now)
+    saved = json.loads(state["watchdog"])
+    saved["consecutive_failures"] = 3
+    state["watchdog"] = json.dumps(saved)
+    table.put_item(Item=state)
+    asyncio.run(_run_once())
+    assert robot.resets == 0
+    assert (
+        json.loads(table.items[(state["robot_id"], "STATE")]["watchdog"])["consecutive_failures"]
+        == 3
+    )
+
+
+@pytest.mark.parametrize("offset", [-1, 0, 7200, float("nan"), float("inf")])
+def test_owner_rearm_invalid_or_expired_request_is_inert(offset: float) -> None:
+    from lr4_diagnostics.autoreset import Observation, Watchdog
+
+    now = 10_000.0
+    wd = Watchdog(RecoveryPolicy(armed=True))
+    for _ in range(3):
+        wd.note_recovery_failed()
+    assert not wd.rearm_after_supervised_cycle(Observation.from_state(now, HEALTHY), now + offset)
+    assert wd.escalated
+
+
+def test_owner_rearm_does_not_ignore_recent_cat_activity() -> None:
+    from lr4_diagnostics.autoreset import Observation, Watchdog
+
+    now = 10_000.0
+    wd = Watchdog(RecoveryPolicy(armed=True))
+    for _ in range(3):
+        wd.note_recovery_failed()
+    wd.note_cat_activity(now - 30)
+    assert not wd.rearm_after_supervised_cycle(Observation.from_state(now, HEALTHY), now + 600)
+    assert wd.escalated
+
+
+def test_consumes_already_unlocked_request_without_clearing_partial_failures() -> None:
+    from lr4_diagnostics.autoreset import Observation, Watchdog
+
+    now = 10_000.0
+    wd = Watchdog(RecoveryPolicy(armed=True))
+    wd.note_recovery_failed()
+    assert wd.rearm_after_supervised_cycle(Observation.from_state(now, HEALTHY), now + 600)
+    assert wd.consecutive_failures == 1
+    for _ in range(2):
+        wd.note_recovery_failed()
+    assert not wd.rearm_after_supervised_cycle(Observation.from_state(now + 1, HEALTHY), now + 600)
+    assert wd.escalated

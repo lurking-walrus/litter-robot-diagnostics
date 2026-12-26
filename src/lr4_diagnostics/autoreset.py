@@ -444,6 +444,7 @@ class Watchdog:
         self._last_attempt: float | None = None
         self._attempts: deque[float] = deque()
         self._consecutive_failures = 0
+        self._last_rearm_until: float | None = None
         self._bonnet_secure = False
         self._awaiting_verdict = False
         self._last_observation: Observation | None = None
@@ -513,6 +514,46 @@ class Watchdog:
         self._awaiting_verdict = False
         self._consecutive_failures += 1
 
+    def rearm_after_supervised_cycle(self, observation: Observation, request_until: float) -> bool:
+        """Consume a time-limited, explicit operator re-arm request once.
+
+        This clears only the main recovery failure counter; it never commands
+        movement or clears other safety state. The operator must have confirmed
+        a completed supervised cycle, and the current read must corroborate a
+        safe Home state. An expired or replayed request is inert.
+        """
+        if not 0 < request_until - observation.at <= 3600:
+            return False
+        if self._last_rearm_until is not None and request_until <= self._last_rearm_until:
+            return False
+        if not self.policy.armed:
+            return False
+        if not self.escalated:
+            # An already-cleared request must not become a standing permission
+            # to clear a NEW escalation later in its validity window.
+            self._last_rearm_until = request_until
+            return True
+        if self._awaiting_verdict:
+            return False
+        if (
+            not observation.is_healthy
+            or not observation.bonnet_secure
+            or observation.faults
+            or observation.display_code != "DC_MODE_IDLE"
+            or observation.cycle_status not in IDLE_CYCLE_STATUSES
+            or observation.litter_level_mm is None
+            or observation.litter_level_mm < self.policy.tof_clear_floor
+        ):
+            return False
+        if (
+            self._last_cat_activity is not None
+            and observation.at - self._last_cat_activity < self.policy.quiet_period
+        ):
+            return False
+        self._consecutive_failures = 0
+        self._last_rearm_until = request_until
+        return True
+
     def snapshot(self) -> dict[str, object]:
         """Return the durable state needed to continue a scheduled watch safely.
 
@@ -529,6 +570,7 @@ class Watchdog:
             "last_attempt": self._last_attempt,
             "attempts": list(self._attempts),
             "consecutive_failures": self._consecutive_failures,
+            "last_rearm_until": self._last_rearm_until,
             # Without this, a scheduled runtime would start every invocation
             # believing the unit had just been opened, and the reseat handling
             # below would wipe the stuck timers once a minute — quietly
@@ -567,6 +609,7 @@ class Watchdog:
         self._consecutive_failures = (
             int(failures) if isinstance(failures, int) and failures >= 0 else 0
         )
+        self._last_rearm_until = _optional_number(state.get("last_rearm_until"))
         self._bonnet_secure = state.get("bonnet_secure") is True
         self._awaiting_verdict = state.get("awaiting_verdict") is True
         week = state.get("last_rezero_week")
