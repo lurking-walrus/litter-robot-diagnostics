@@ -41,3 +41,9 @@ Python project scaffolded from `kornsour/python-template`.
 - **Archive:** `docs/archive/` holds superseded/historical documentation. It is
   historical context only — never treat it as reflecting current state, and never
   use it to inform new work.
+
+## AWS access
+
+Never ask the owner to sign in to AWS, and never use a stored access key. Reach AWS through GitHub Actions with OIDC. In lurking-walrus repositories, follow the org's [Agent AWS access](https://github.com/lurking-walrus/gh-automation-private/blob/main/docs/AGENT-AWS-ACCESS.md) guide (org members only).
+
+This repository is public, and so are its Actions logs. Never commit or print an account ID, role ARN, key or token: keep them in repository secrets.
